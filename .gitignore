@@ -80,3 +80,11 @@ userdata/
 Thumbs.db
 __pycache__/
 *.pyc
+
+# Station receiver private runtime state / protected signing blobs.
+*.dpapi
+/server/data/
+/server/storage/
+/server/exports/
+/server/backups/
+!/server/.env.example

@@ -1,0 +1,27 @@
+services:
+  receiver:
+    build: .
+    restart: unless-stopped
+    environment:
+      NOISEMONITOR_TOKEN_FILE: /run/secrets/station_token
+    secrets: [station_token]
+    volumes:
+      - station_data:/data
+  https:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [receiver]
+    environment:
+      NOISEMONITOR_DOMAIN: ${NOISEMONITOR_DOMAIN:?Set the station hostname in .env}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+secrets:
+  station_token:
+    file: ./secrets/token.txt
+volumes:
+  station_data:
+  caddy_data:
+  caddy_config:
