@@ -9,27 +9,17 @@ import java.nio.ByteBuffer
 import java.util.UUID
 
 /** Runs against a temporary, intentionally unmodified production-v2 schema on Android. */
-class StationSyncCheck:Instrumentation() {
-    override fun onCreate(arguments:Bundle?) { super.onCreate(arguments); start() }
-    override fun onStart() {
-        val result=Bundle()
-        try {
-            checkMigration()
-            check(StationSync.normalizeUrl(" https://example.test/noise/ ")=="https://example.test/noise")
-            for(url in listOf("http://example.test","https://user@example.test","https://example.test/a/../b","https://example.test/#secret")) {
-                check(runCatching { StationSync.normalizeUrl(url) }.isFailure)
-            }
-            check(sha256("abc".toByteArray())=="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
-            result.putString("stream","\nPASS: v2 migration, v1 wire rows, cursor resume, null/non-finite, fingerprint, HTTPS guards\n")
-            finish(Activity.RESULT_OK,result)
-        } catch(t:Throwable) {
-            result.putString("stream","\nFAIL: "+t.stackTraceToString()+"\n")
-            finish(Activity.RESULT_CANCELED,result)
+internal object StationSyncCheck {
+    fun run(context: android.content.Context) {
+        checkMigration(context)
+        check(StationSync.normalizeUrl(" https://example.test/noise/ ")=="https://example.test/noise")
+        for(url in listOf("http://example.test","https://user@example.test","https://example.test/a/../b","https://example.test/#secret")) {
+            check(runCatching { StationSync.normalizeUrl(url) }.isFailure)
         }
+        check(sha256("abc".toByteArray())=="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
     }
 
-    private fun checkMigration() {
-        val c=targetContext
+    private fun checkMigration(c:android.content.Context) {
         val dbName="station-test-"+UUID.randomUUID()+".sqlite"
         try {
             val path=c.getDatabasePath(dbName)

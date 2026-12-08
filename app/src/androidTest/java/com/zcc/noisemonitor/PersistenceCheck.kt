@@ -67,7 +67,8 @@ class PersistenceCheck: Instrumentation() {
             check(store.trend(id,121).size==119)
             store.finish(id,121,"stopped")
             check(store.latest()?.status=="stopped")
-            result.putString("stream","\nPERSISTENCE PASS: 121 SQLite rows (119 valid); 119 spectrum rows; two same-second markers and explicit gaps preserved.\n")
+            StationSyncCheck.run(targetContext)
+            result.putString("stream","\nSTATION SYNC PASS: v2 migration, all streams, cursor resume and HTTPS validation.\nPERSISTENCE PASS: 121 SQLite rows (119 valid); 119 spectrum rows; two same-second markers and explicit gaps preserved.\n")
             finish(Activity.RESULT_OK,result)
         } catch(t:Throwable) {
             result.putString("stream","\nPERSISTENCE FAIL: ${t.stackTraceToString()}\n")

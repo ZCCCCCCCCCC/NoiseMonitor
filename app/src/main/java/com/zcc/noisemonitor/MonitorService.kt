@@ -127,6 +127,7 @@ class MonitorService : Service() {
         var audioWall=wall
         var retry=0L
         var configCheck=0L
+        var nextStorageCheck=0L
         var silence=false
         var route=-1
         var invalid:String?=null
@@ -230,7 +231,14 @@ class MonitorService : Service() {
                     if(status!=phase) db.event(sid,closed,System.currentTimeMillis(),"sampling_status",status)
                     val sampleTime=if(r!=null) audioWall else System.currentTimeMillis()
                     fun legacy()=db.append(sid,closed,sampleTime,status,r,a)
-                    if(closed%15==0 && filesDir.usableSpace<STATION_MIN_FREE) { reason="storage_low"; runCatching { db.event(sid,last,System.currentTimeMillis(),reason) }; break }
+                    if(closed>=nextStorageCheck) {
+                        nextStorageCheck=closed.toLong()+15L
+                        if(filesDir.usableSpace<StationAudioRetention.reserveBytes(this)) {
+                            reason="storage_low"
+                            runCatching { db.event(sid,last,System.currentTimeMillis(),reason) }
+                            break
+                        }
+                    }
                     if(caseEnabled && closed%60==0 && filesDir.usableSpace<256L*1024*1024) disableCase("storage_reserve")
                     if(!caseEnabled) legacy()
                     else try {

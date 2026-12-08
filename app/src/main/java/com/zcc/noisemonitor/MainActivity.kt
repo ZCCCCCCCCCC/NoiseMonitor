@@ -195,7 +195,7 @@ class MainActivity : Activity() {
                 .onFailure { toast("无法安排同步") }
         })
         sync.addView(ops)
-        sync.addView(button("本地录音保留",action=::configureStationRetention))
+        sync.addView(button("本地存储 / WAV 保留",action=::configureStationRetention))
         addBlock(p,sync)
         spect=section(p,"实时低频频谱","50–500 Hz   ·   高亮区：90–110 Hz",128)
         trend=section(p,"历史强度趋势","90–110 Hz 峰值 · 滤波后 · 分段保留最小/最大值",128)
@@ -362,12 +362,18 @@ class MainActivity : Activity() {
         val c=column().apply{setPadding(dp(20),dp(8),dp(20),dp(10))}
         c.addView(text("0 表示不清理。启用后，本机过期 WAV 会被清理，包括尚未上传的录音；不清理 SQLite 数据。",13,DIM))
         val days=EditText(this).apply { inputType=android.text.InputType.TYPE_CLASS_NUMBER;setText(StationAudioRetention.days(ctx).toString());c.addView(this) }
-        val dlg=AlertDialog.Builder(this).setTitle("本地 WAV 保留天数").setView(c).setNegativeButton("取消",null).setPositiveButton("保存",null).create()
+        c.addView(text("采集停止预留空间（MiB，96–4096）",13,DIM))
+        val reserve=EditText(this).apply {
+            inputType=android.text.InputType.TYPE_CLASS_NUMBER;setText(StationAudioRetention.reserveMiB(ctx).toString());c.addView(this)
+        }
+        val dlg=AlertDialog.Builder(this).setTitle("本地容量与 WAV 保留").setView(c).setNegativeButton("取消",null).setPositiveButton("保存",null).create()
         dlg.setOnShowListener{
             dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val d=days.text.toString().toIntOrNull()
                 if(d==null||d !in 0..365){days.error="填写 0–365 天";return@setOnClickListener}
-                StationAudioRetention.save(ctx,d);dlg.dismiss()
+                val mib=reserve.text.toString().toIntOrNull()
+                if(mib==null||mib !in 96..4096){reserve.error="填写 96–4096 MiB";return@setOnClickListener}
+                StationAudioRetention.save(ctx,d,mib);dlg.dismiss()
             }
         }
         dlg.show()
