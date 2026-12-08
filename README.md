@@ -1,5 +1,7 @@
 # NoiseMonitor
 
+> 开发分支：参见 [1.3.0 驻守与私人同步测试说明](docs/STATION-SYNC.md)。正式发行仍为 v1.2.1。
+
 **把持续的低频嗡声变成可以回看的时间线和频谱。**
 
 [English](README.en.md) · [下载 APK](https://github.com/ZCCCCCCCCCC/NoiseMonitor/releases/download/v1.2.1/NoiseMonitor-v1.2.1.apk) · [发行说明与 SHA-256](https://github.com/ZCCCCCCCCCC/NoiseMonitor/releases/tag/v1.2.1)

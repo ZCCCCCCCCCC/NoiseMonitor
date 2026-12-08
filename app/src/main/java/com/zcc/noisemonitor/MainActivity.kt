@@ -30,6 +30,9 @@ class MainActivity : Activity() {
     private var pendingWav:String?=null
     private var pendingAudio=false
     private var caseCfg=CaseOptions()
+    private lateinit var syncInfo:TextView
+    private var syncNext=0L
+    private var syncReading=false
     private lateinit var caseSettings:Button
     private lateinit var markPoint:Button
     private lateinit var markMore:Button
@@ -123,7 +126,7 @@ class MainActivity : Activity() {
         titleCol.addView(text("NoiseMonitor",29,FG,true))
         titleCol.addView(text("低频声学监测  /  90–110 Hz",12,DIM))
         title.addView(titleCol,LinearLayout.LayoutParams(0,-2,1f))
-        title.addView(text("● 离线",13,MINT,true))
+        title.addView(text("● 本地记录",13,MINT,true))
         addBlock(p,title,16)
 
         val overview=block()
@@ -180,6 +183,20 @@ class MainActivity : Activity() {
         caseStatus=text("长期监测 · 24 小时 · 自动录音关",11,DIM)
         actions.addView(caseStatus)
         addBlock(p,actions)
+        val sync=block()
+        sync.addView(text("私人服务器同步",16,FG,true))
+        syncInfo=text("同步关闭 · 仅保存到本机",12,DIM);sync.addView(syncInfo)
+        val ops=row()
+        equal(ops,button("同步设置",action=::configureStationSync),8)
+        equal(ops,button("立即同步"){
+            if(!StationSync.settings(applicationContext).enabled) toast("请先启用同步")
+            else runCatching { StationSync.request(applicationContext) }
+                .onSuccess { toast("已请求同步，等待系统调度");syncNext=0L }
+                .onFailure { toast("无法安排同步") }
+        })
+        sync.addView(ops)
+        sync.addView(button("本地录音保留",action=::configureStationRetention))
+        addBlock(p,sync)
         spect=section(p,"实时低频频谱","50–500 Hz   ·   高亮区：90–110 Hz",128)
         trend=section(p,"历史强度趋势","90–110 Hz 峰值 · 滤波后 · 分段保留最小/最大值",128)
         addBlock(p,text("dBFS 是对本机输入满幅的相对值，不是环境声压级。\n缺测与疑似干扰会分别标记。",12,DIM),0)
@@ -187,6 +204,7 @@ class MainActivity : Activity() {
         exportSession=decodeSession(savedInstanceState,"pending")
         pendingWav=savedInstanceState?.getString("pending_wav")
         pendingAudio=savedInstanceState?.getBoolean("pending_audio") ?: false
+        caseCfg=caseCfg.copy(limit=getPreferences(MODE_PRIVATE).getInt("station_duration",LIMIT))
         savedInstanceState?.let {
             caseCfg=CaseOptions(it.getInt("case_limit",LIMIT),it.getBoolean("case_hunt"),it.getBoolean("case_auto"),
                 it.getBoolean("case_continuous"),it.getBoolean("case_vibration"))
@@ -210,7 +228,7 @@ class MainActivity : Activity() {
         b.putBoolean("case_vibration",caseCfg.vibration)
         super.onSaveInstanceState(b)
     }
-    override fun onStart() { super.onStart(); loadAt=0L; handler.post(tick) }
+    override fun onStart() { super.onStart(); loadAt=0L;syncNext=0L;handler.post(tick);runCatching { StationSync.ensureScheduled(applicationContext) } }
     override fun onStop() { handler.removeCallbacks(tick); super.onStop() }
     override fun onDestroy() { dead=true; work.shutdown(); exports.shutdown(); super.onDestroy() }
     private fun requestStart() {
@@ -261,22 +279,101 @@ class MainActivity : Activity() {
         listOf("长期监测","声源排查").forEachIndexed { n,t -> modes.addView(RadioButton(this).apply{id=ids[n];text=t}) }
         modes.check(ids[if(hunt) 1 else 0]); content.addView(modes)
         val duration=Spinner(this)
-        duration.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,listOf("24 小时","48 小时","72 小时"))
-        duration.setSelection((caseCfg.limit/LIMIT-1).coerceIn(0,2)); content.addView(duration)
+        duration.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,listOf("24 小时","48 小时","72 小时","驻守 · 手动停止"))
+        duration.setSelection(if(caseCfg.limit==STATION_UNTIMED) 3 else (caseCfg.limit/LIMIT-1).coerceIn(0,2)); content.addView(duration)
         fun choice(title:String,checked:Boolean)=CheckBox(this).apply{text=title;isChecked=checked;content.addView(this)}
         val auto=choice("启停自动录音（前 10 秒、后 20 秒）",caseCfg.autoAudio)
         val continuously=choice("连续原始录音（按分钟保存）",caseCfg.continuous)
         val vib=choice("同步采集三轴振动",caseCfg.vibration)
         continuously.isEnabled=hunt; vib.isEnabled=hunt
         modes.setOnCheckedChangeListener { _,id -> hunt=id==ids[1];continuously.isEnabled=hunt;vib.isEnabled=hunt }
-        content.addView(text("录音仅本机保存，可能包含谈话。只在明确允许的环境开启；普通导出不含音频。",12,DIM))
+        content.addView(text("录音默认留在本机，WAV 上传独立授权。驻守模式需要打开 App 手动开始，不承诺重启后自动录音。",12,DIM))
         AlertDialog.Builder(this).setTitle("监测模式").setView(content)
             .setPositiveButton("应用到下一轮") { _,_->
-                caseCfg=CaseOptions((duration.selectedItemPosition+1)*LIMIT,hunt,auto.isChecked,
+                caseCfg=CaseOptions(if(duration.selectedItemPosition==3) STATION_UNTIMED else (duration.selectedItemPosition+1)*LIMIT,hunt,auto.isChecked,
                     hunt&&continuously.isChecked,hunt&&vib.isChecked)
+                getPreferences(MODE_PRIVATE).edit().putInt("station_duration",caseCfg.limit).apply()
                 render()
             }.setNegativeButton("取消",null).show()
     }
+
+    private fun refreshStationSync() {
+        if(syncReading || SystemClock.elapsedRealtime()<syncNext) return
+        syncNext=SystemClock.elapsedRealtime()+5000
+        val ctx=applicationContext
+        if(!StationSync.settings(ctx).enabled) { syncInfo.text="同步关闭 · 仅保存到本机";return }
+        syncReading=true
+        work.execute {
+            val result=runCatching { StationSync.status(ctx) }
+            runOnUiThread {
+                syncReading=false
+                if(dead)return@runOnUiThread
+                if(!StationSync.settings(ctx).enabled){syncInfo.text="同步关闭 · 仅保存到本机";return@runOnUiThread}
+                syncInfo.text=result.fold({ status ->
+                    val stamp=status.lastSuccessMs.takeIf { it>0 }?.let { android.text.format.DateFormat.format("MM-dd HH:mm",it) } ?: "暂无"
+                    "最近成功：$stamp · 待上传 "+status.pendingRows+" 条"+
+                        (if(StationSync.settings(ctx).audio) " · WAV "+status.pendingAudio+" 个" else " · WAV 不上传")+
+                        (status.error?.takeIf { it.isNotBlank() }?.let { "\n最近失败："+it } ?: "")
+                },{"同步状态暂不可读；不影响监测"})
+            }
+        }
+    }
+    private fun configureStationSync(){
+        val ctx=applicationContext
+        val old=StationSync.settings(ctx)
+        val c=column().apply { setPadding(dp(20),dp(8),dp(20),dp(10)) }
+        val enable=CheckBox(this).apply { text="启用私人服务器同步";isChecked=old.enabled;c.addView(this) }
+        val url=EditText(this).apply { hint="https://your-server.example";setSingleLine()
+            inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            setText(old.baseUrl);c.addView(this) }
+        val key=EditText(this).apply { hint=if(old.hasToken)"访问令牌（留空保留）" else "访问令牌";setSingleLine()
+            inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            isSaveEnabled=false;importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO;c.addView(this) }
+        c.addView(text("同步间隔（分钟，至少 15）",12,DIM))
+        val period=EditText(this).apply { setSingleLine();inputType=android.text.InputType.TYPE_CLASS_NUMBER;setText(old.intervalMinutes.toString());c.addView(this) }
+        val audio=CheckBox(this).apply { text="另行允许上传 WAV（含历史录音）";isChecked=old.audio;isEnabled=old.enabled;c.addView(this) }
+        enable.setOnCheckedChangeListener { _,on -> audio.isEnabled=on }
+        c.addView(text("断网仍采集。开启后会补传历史监测数据；上传成功不删除本地文件。",12,DIM))
+        val dlg=AlertDialog.Builder(this).setTitle("私人服务器同步").setView(ScrollView(this).apply { addView(c) })
+            .setNegativeButton("取消",null).setPositiveButton("保存",null).create()
+        dlg.setOnShowListener {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val minutes=period.text.toString().toIntOrNull()
+                if(minutes==null||minutes !in 15..1440){period.error="填写 15–1440 分钟";return@setOnClickListener}
+                val wantAudio=audio.isChecked&&enable.isChecked
+                fun save(){
+                    runCatching { StationSync.save(ctx,enable.isChecked,url.text.toString().trim(),
+                        key.text.toString().trim().ifBlank { null },wantAudio,minutes) }.fold({
+                        key.text.clear();dlg.dismiss();syncNext=0L;refreshStationSync()
+                    },{
+                        toast("保存失败：请检查 HTTPS 地址、令牌和间隔")
+                    })
+                }
+                if(wantAudio&&!old.audio) AlertDialog.Builder(this).setTitle("允许上传原始 WAV？")
+                    .setMessage("原始 WAV 可能包含谈话。开启后会上传本机已有和之后保存的录音。")
+                    .setNegativeButton("取消",null).setPositiveButton("允许"){_,_->save()}.show()
+                else save()
+            }
+        }
+        dlg.show()
+    }
+    private fun configureStationRetention(){
+        val ctx=applicationContext
+        val c=column().apply{setPadding(dp(20),dp(8),dp(20),dp(10))}
+        c.addView(text("0 表示不清理。启用后，本机过期 WAV 会被清理，包括尚未上传的录音；不清理 SQLite 数据。",13,DIM))
+        val days=EditText(this).apply { inputType=android.text.InputType.TYPE_CLASS_NUMBER;setText(StationAudioRetention.days(ctx).toString());c.addView(this) }
+        val dlg=AlertDialog.Builder(this).setTitle("本地 WAV 保留天数").setView(c).setNegativeButton("取消",null).setPositiveButton("保存",null).create()
+        dlg.setOnShowListener{
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val d=days.text.toString().toIntOrNull()
+                if(d==null||d !in 0..365){days.error="填写 0–365 天";return@setOnClickListener}
+                StationAudioRetention.save(ctx,d);dlg.dismiss()
+            }
+        }
+        dlg.show()
+    }
+
+
     private fun pointMenu() {
         val opts=(fixedPoints+"自定义点位").toTypedArray()
         AlertDialog.Builder(this).setTitle("切换检测点位").setItems(opts) { _,n->
@@ -366,8 +463,9 @@ class MainActivity : Activity() {
         } else "默认仅保存统计和低频频谱"
         raw.text=format(r?.raw); filtered.text=format(r?.filtered); peak.text=format(r?.hz)
         val goal=if(live.active||live.id>0) live.limit else caseCfg.limit
-        elapsed.text=String.format(Locale.US,"%02d:%02d:%02d / %dh",sec/3600,sec%3600/60,sec%60,goal/3600)
-        progress.max=goal
+        elapsed.text=if(goal==STATION_UNTIMED) String.format(Locale.US,"%02d:%02d:%02d · 驻守",sec/3600,sec%3600/60,sec%60) else String.format(Locale.US,"%02d:%02d:%02d / %dh",sec/3600,sec%3600/60,sec%60,goal/3600)
+        progress.visibility=if(goal==STATION_UNTIMED) View.GONE else View.VISIBLE
+        progress.max=goal.coerceAtLeast(1)
         val statusZh=when(live.target) {
             "target_present"->"目标存在"
             "target_absent"->"目标不存在"
@@ -376,8 +474,9 @@ class MainActivity : Activity() {
             else->"状态不确定"
         }
         caseStatus.text=if(live.active) "自动判读：$statusZh · 已检出 ${live.detections} 次启动 · ${live.point}\n100 Hz ${format(live.target100)} / 96 Hz ${format(live.target96)} dBFS\n${live.vibration}".trimEnd()
-        else "${if(caseCfg.hunt) "声源排查" else "长期监测"} · ${caseCfg.limit/3600} 小时 · 自动录音${if(caseCfg.autoAudio) "开" else "关"}"
+        else "${if(caseCfg.hunt) "声源排查" else "长期监测"} · ${if(caseCfg.limit==STATION_UNTIMED) "不限时驻守" else (caseCfg.limit/3600).toString()+" 小时"} · 自动录音${if(caseCfg.autoAudio) "开" else "关"}"
         caseSettings.isEnabled=!active
+        refreshStationSync()
         markPoint.isEnabled=live.active&&current>0
         markMore.isEnabled=markPoint.isEnabled
         quantity.text="$valid / $count 条有效"

@@ -46,7 +46,7 @@ class MonitorService : Service() {
                     .createNotificationChannel(NotificationChannel(CH,"低频监测",NotificationManager.IMPORTANCE_LOW))
                 try {
                     val hunt=i.getBooleanExtra("hunt",false)
-                    val cfg=CaseOptions(i.getIntExtra("limit",LIMIT).coerceIn(LIMIT,MAX_LIMIT),hunt,
+                    val cfg=CaseOptions(i.getIntExtra("limit",LIMIT).let { if(it==STATION_UNTIMED) it else it.coerceIn(LIMIT,MAX_LIMIT) },hunt,
                         i.getBooleanExtra("auto_audio",false),hunt && i.getBooleanExtra("continuous",false),
                         hunt && i.getBooleanExtra("vibration",false))
                     automaticAudio=cfg.autoAudio||cfg.continuous
@@ -101,7 +101,9 @@ class MonitorService : Service() {
         return null
     }
     private fun capture(cfg:CaseOptions) {
-        val limit=cfg.limit
+        val untimed=cfg.limit==STATION_UNTIMED
+        val limit=if(untimed) Int.MAX_VALUE-1000 else cfg.limit
+        val housekeeping=java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
         val startNs=SystemClock.elapsedRealtimeNanos()
         val started=SystemClock.elapsedRealtime()
         val wall=System.currentTimeMillis()
@@ -158,10 +160,11 @@ class MonitorService : Service() {
             runCatching { r?.stop() }; runCatching { r?.release() }
         }
         try {
-            lock.acquire((limit+30)*1000L)
+            if(untimed) lock.acquire() else lock.acquire((limit.toLong()+30L)*1000L)
+            housekeeping.scheduleWithFixedDelay({ runCatching { StationAudioRetention.trim(this) } },0,15,java.util.concurrent.TimeUnit.MINUTES)
             val db=Store.get(this); store=db
             sid=db.start(wall)
-            db.event(sid,0,wall,"session_start","duration_s=$limit")
+            db.event(sid,0,wall,"session_start",if(untimed) "duration=untimed" else "duration_s=$limit")
             engine=runCatching { CaseEngine(this,db,sid,wall,cfg) }.getOrNull()
             vibration=if(cfg.vibration) runCatching { Vibration(this,startNs) }.getOrNull() else null
             var caseEnabled=engine!=null
@@ -227,6 +230,7 @@ class MonitorService : Service() {
                     if(status!=phase) db.event(sid,closed,System.currentTimeMillis(),"sampling_status",status)
                     val sampleTime=if(r!=null) audioWall else System.currentTimeMillis()
                     fun legacy()=db.append(sid,closed,sampleTime,status,r,a)
+                    if(closed%15==0 && filesDir.usableSpace<STATION_MIN_FREE) { reason="storage_low"; runCatching { db.event(sid,last,System.currentTimeMillis(),reason) }; break }
                     if(caseEnabled && closed%60==0 && filesDir.usableSpace<256L*1024*1024) disableCase("storage_reserve")
                     if(!caseEnabled) legacy()
                     else try {
@@ -246,7 +250,7 @@ class MonitorService : Service() {
                     }
                     rows++; if(r!=null) valid++
                     last=closed; phase=status
-                    MonitorState.live=Live(true,sid,last,rows,valid,phase,r,source,a?.rate?:0,(a?.first?:0)*(a?.step?:1.0),a?.step?:1.0,limit,engine?.status?:"uncertain",engine?.count?:0,vibText,engine?.pointName().orEmpty(),engine?.target100,engine?.target96)
+                    MonitorState.live=Live(true,sid,last,rows,valid,phase,r,source,a?.rate?:0,(a?.first?:0)*(a?.step?:1.0),a?.step?:1.0,cfg.limit,engine?.status?:"uncertain",engine?.count?:0,vibText,engine?.pointName().orEmpty(),engine?.target100,engine?.target96)
                     frames.clear(); received=0; invalid=null
                     if(status!="ok" && status!="digital_silence") a?.reset()
                     if(last>=limit) { reason="completed"; break }
@@ -342,6 +346,7 @@ class MonitorService : Service() {
             android.util.Log.e("NoiseMonitor","Monitoring failed",e)
             runCatching { if(sid>0) store?.event(sid,sec(elapsed()),System.currentTimeMillis(),reason,e.javaClass.simpleName) }
         } finally {
+            housekeeping.shutdownNow()
             cancelClip(reason,"取样未完成，未保存 WAV")
             releaseMic()
             runCatching { vibration?.close() }

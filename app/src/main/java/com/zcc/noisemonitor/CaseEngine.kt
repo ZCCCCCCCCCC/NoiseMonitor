@@ -46,7 +46,7 @@ internal class CaseEngine(c:Context,private val db:Store,private val session:Lon
             .put("device",android.os.Build.MODEL).put("manufacturer",android.os.Build.MANUFACTURER)
             .put("android_api",android.os.Build.VERSION.SDK_INT).put("wall_start",iso(anchor))
             .put("mode",if(options.hunt) "survey" else "overnight")
-            .put("duration_limit_s",options.limit).put("fft_size",32768).put("fft_update_ms",100)
+            .put("duration_limit_s",if(options.limit==STATION_UNTIMED) org.json.JSONObject.NULL else options.limit).put("station_untimed",options.limit==STATION_UNTIMED).put("fft_size",32768).put("fft_update_ms",100)
             .put("low_min_hz",20).put("high_max_hz",5000).put("high_bucket_hz",50)
             .put("auto_audio_enabled",options.autoAudio).put("continuous_audio_enabled",options.continuous)
             .put("vibration_enabled",options.vibration).put("audio_cap_bytes",512L*1024*1024)
