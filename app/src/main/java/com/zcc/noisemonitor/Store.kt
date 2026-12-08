@@ -25,17 +25,21 @@ internal data class Session(val id: Long, val started: Long, val status: String,
 internal data class Point(val first: Int,val last: Int,val lo: Float,val hi: Float,val gap:Boolean)
 private val isoMillis=java.time.format.DateTimeFormatterBuilder().appendInstant(3).toFormatter()
 internal fun iso(t: Long) = isoMillis.format(Instant.ofEpochMilli(t))
-internal class Store private constructor(private val c: Context) : SQLiteOpenHelper(c,"monitor.sqlite",null,2) {
+internal class Store private constructor(private val c: Context, databaseName:String="monitor.sqlite", cleanupWav:Boolean=true) : SQLiteOpenHelper(c,databaseName,null,3) {
     init {
         setWriteAheadLoggingEnabled(true)
         // Only incomplete files from a previously interrupted save; never delete a finished WAV.
-        for((dir,pattern) in listOf("wav" to clipName,"evidence" to autoClipName)) {
+        if(cleanupWav) for((dir,pattern) in listOf("wav" to clipName,"evidence" to autoClipName)) {
             File(c.noBackupFilesDir,dir).listFiles()?.forEach {
                 if(it.name.endsWith(".part") && pattern.matches(it.name.removeSuffix(".part"))) it.delete()
             }
         }
     }
     companion object {
+        internal fun openIsolated(context:Context,databaseName:String):Store {
+            require(databaseName.startsWith("station-test-"))
+            return Store(context,databaseName,false)
+        }
         @Volatile private var instance: Store? = null
         fun get(c:Context): Store = instance ?: synchronized(this) {
             instance ?: Store(if(c.isDeviceProtectedStorage) c.applicationContext.createDeviceProtectedStorageContext() else c.applicationContext).also { it.recover(); instance = it }
@@ -52,6 +56,7 @@ internal class Store private constructor(private val c: Context) : SQLiteOpenHel
         db.execSQL("CREATE INDEX samples_trend ON samples(sid,sec,target_filtered_dbfs)")
         db.execSQL("CREATE INDEX events_session ON events(sid,sec,event)")
         addCaseSchema(db)
+        addStationSyncSchema(db)
     }
     private fun addCaseSchema(db:SQLiteDatabase) {
         db.execSQL("CREATE TABLE case_rows(rid INTEGER PRIMARY KEY, sid INTEGER NOT NULL REFERENCES sessions(id), sec INTEGER NOT NULL, ms INTEGER NOT NULL, ts INTEGER NOT NULL, kind TEXT NOT NULL, event_no INTEGER NOT NULL, payload TEXT NOT NULL)")
@@ -59,7 +64,9 @@ internal class Store private constructor(private val c: Context) : SQLiteOpenHel
         db.execSQL("CREATE INDEX case_events ON case_rows(sid,kind,event_no,rid)")
     }
     override fun onUpgrade(db:SQLiteDatabase,o:Int,n:Int) {
-        if(o==1 && n==2) addCaseSchema(db) else error("No migration $o to $n")
+        require(o in 1..2 && n==3) { "No migration $o to $n" }
+        if(o<2) addCaseSchema(db)
+        addStationSyncSchema(db)
     }
     fun caseRow(id:Long,ms:Long,time:Long,kind:String,payload:String,eventNo:Int=0) {
         writableDatabase.insertOrThrow("case_rows",null,ContentValues().apply {
